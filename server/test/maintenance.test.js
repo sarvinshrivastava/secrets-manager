@@ -377,6 +377,36 @@ describe("coverage gate", () => {
     expect(markedCount()).toBe(0);
   });
 
+  it("normalizes legacy-format timestamps in the coverage comparison (rev-1 m1)", async () => {
+    db.db.close();
+    build({ mode: "quarantine" });
+    // windowStart = NOW-90d = 2030-03-17T10:30:00.000Z. A legacy-format row
+    // ("YYYY-MM-DD HH:MM:SS") 3.5 hours NEWER than the window start must NOT
+    // count as full coverage: the raw string compare read ' ' < 'T' and flipped
+    // sufficient hours early.
+    db.db
+      .prepare(
+        "INSERT INTO audit_logs (timestamp, token_name, action, key_name, status, ip_address, details) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run("2030-03-17 14:00:00", "ci", "list_keys", null, "ok", "127.0.0.1", null);
+    seedSecret("A", "STALE");
+    const r = await post(admin);
+    expect(r.body.coverage.sufficient).toBe(false);
+    expect(r.body.mode_used).toBe("report");
+    expect(r.body.downgrade_reason).toBe("coverage_insufficient");
+    expect(markedCount()).toBe(0);
+  });
+
+  it("a legacy-format row exactly at the boundary makes coverage sufficient", async () => {
+    db.db.close();
+    build({ mode: "quarantine" });
+    seedAudit("2030-03-17 10:30:00", "list_keys"); // == windowStart, legacy format
+    seedSecret("A", "STALE");
+    const r = await post(admin);
+    expect(r.body.coverage.sufficient).toBe(true);
+    expect(r.body.mode_used).toBe("quarantine");
+  });
+
   it("lets configured quarantine act once the audit log spans the full window", async () => {
     db.db.close();
     build({ mode: "quarantine" });
@@ -579,6 +609,24 @@ describe("delete mode", () => {
     const rows = db.listAuditLogs({ action: "secret_deleted", limit: 5 });
     expect(rows[0].key_name).toBe("AGED");
     expect(rows[0].token_name).toBe("admin");
+    expect(rows[0].details).toBe("folder=A"); // rev-1 m2: folder stays forensics-recoverable
+  });
+
+  it("dry_run projects the delete set and the cap without touching anything", async () => {
+    db.db.close();
+    build({ mode: "delete", maxDeletes: 1 });
+    seedCoverage();
+    seedQuarantined("A", "AGED_ONE", 40);
+    seedQuarantined("A", "AGED_TWO", 40);
+    const r = await post(admin, { dry_run: true });
+    expect(r.status).toBe(200);
+    expect(r.body.dry_run).toBe(true);
+    expect(r.body.delete_candidates.total).toBe(2);
+    expect(r.body.capped).toBe(true); // rev-1 m3: cap projected in dry-run too
+    expect(r.body.deleted.total).toBe(0);
+    expect(r.body.snapshot_reason).toBe("dry_run");
+    expect(db.getSecret("A", "AGED_ONE")).not.toBeNull();
+    expect(db.getSecret("A", "AGED_TWO")).not.toBeNull();
   });
 
   it("never deletes when the daily snapshot is mid-flight (inflight pre-check)", async () => {
