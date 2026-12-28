@@ -561,16 +561,17 @@ report (`coverage_insufficient`). Live history starts 2026-10-04 ⇒ the first
 fully-eligible Monday is 2027-01-04. Until then no key is ever marked or
 deleted, whatever the mode says.
 
-**Pre-delete snapshot gate (delete mode):** if `backups/.inflight.tmp` exists
-the daily snapshot is mid-flight → delete nothing, `snapshot_busy`. Otherwise
-the sweep forces `ensureLocalSnapshot` for the current UTC-date slot (reuses a
-verified same-slot file, else backup → verify → rename); on any failure →
-`snapshot_fresh: false`, delete nothing. `snapshot_busy` is an expected,
-self-healing skip (both schedules target Sun 22:30 UTC; next Monday retries) —
-it is NOT an alert condition. NOTE (live-state check 2026-12-28): the local
-backup feature is currently NOT configured on this box (no
-`SECRET_MANAGER_BACKUP_DIR`), so delete mode refuses with
-`backups_disabled` and stays unusable until backups are set up — fail-safe.
+**Pre-delete snapshot gate (delete mode):** if `backups/.inflight.tmp` exists the daily snapshot
+is mid-flight → delete nothing, `snapshot_busy`. Otherwise the sweep forces `ensureLocalSnapshot`
+for the current UTC-date slot (reuses a verified same-slot file, else backup → verify → rename);
+on any failure → `snapshot_fresh: false`, delete nothing. `snapshot_busy` is an expected,
+self-healing skip (both schedules target Sun 22:30 UTC; next Monday retries) — it is NOT an alert
+condition. **Backups are ENABLED since 2026-12-28** (`SECRET_MANAGER_BACKUP_DIR=/app/backups`,
+local-only; verified live: slot 20261227 snapshot exists + verifies, gate reuse path returns
+`reused: true`), so the gate is armed. Do NOT set `SECRET_MANAGER_BACKUP_PUSH_URL` alone: the
+runner treats any of recipient/repo/token/push-URL as requesting the OFF-SITE bundle (all four
+required) and fails every run with `config_invalid` — the push URL comes back together with the
+off-site enablement.
 
 **Restore after a delete:** snapshot copies live in `backups/`
 (`secrets-YYYYMMDD.db`, 14-day retention) plus the off-site GitHub release; the
