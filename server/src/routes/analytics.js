@@ -38,9 +38,11 @@ const WRITE_ACTIONS = new Set([
 ]);
 
 // Anchored detail parsers. Folder names allow spaces but never `=` or `|`.
-const EDIT_TO_REGEX =
+// Exported for the unused-secret sweep (routes/maintenance.js), which reuses
+// the SAME parsers — one regex dialect, never a second one.
+export const EDIT_TO_REGEX =
   / to=([^|]+)\|([A-Za-z_][A-Za-z0-9_]*) value_changed=(true|false)$/;
-const RENAME_REGEX = /^(.+) -> (.+) \((\d+) secrets\)$/;
+export const RENAME_REGEX = /^(.+) -> (.+) \((\d+) secrets\)$/;
 
 // Binary (code-point) order, never localeCompare: identical in every locale
 // and in the Go port.

@@ -102,6 +102,17 @@ export class Database {
       );
     }
 
+    // Sweep quarantine marker (user directive 2026-12-28): a quarantined key
+    // is NOT moved — it keeps its folder, key name and value, and every
+    // existing path (GET /api/secrets/:folder/:key, exports, scoped tokens,
+    // analytics) treats it identically to a normal key. The marker only makes
+    // the key visible to the sweep's own delete stage. NULL = normal. Additive
+    // and idempotent, same pattern as the tokens columns above; reversible
+    // with `ALTER TABLE secrets DROP COLUMN quarantined_at`.
+    if (!secretCols.includes("quarantined_at")) {
+      this.db.exec("ALTER TABLE secrets ADD COLUMN quarantined_at TEXT");
+    }
+
     // Range scans for the analytics page (and the daily prune) filter on
     // timestamp, then on action. Additive and idempotent; reversible with
     // DROP INDEX idx_audit_logs_ts_action.
@@ -116,7 +127,7 @@ export class Database {
       "SELECT key, folder FROM secrets ORDER BY key ASC",
     );
     this.getSecretStmt = this.db.prepare(
-      "SELECT id, key, folder, nonce, ciphertext, created_at FROM secrets WHERE folder = ? AND key = ?",
+      "SELECT id, key, folder, nonce, ciphertext, created_at, quarantined_at FROM secrets WHERE folder = ? AND key = ?",
     );
     this.createSecretStmt = this.db.prepare(
       "INSERT OR IGNORE INTO secrets (key, folder, nonce, ciphertext, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -208,6 +219,39 @@ export class Database {
     `);
     this.pruneAuditLogsStmt = this.db.prepare(
       "DELETE FROM audit_logs WHERE timestamp < ?",
+    );
+
+    // ── Unused-secret sweep (routes/maintenance.js) ─────────────────────────
+    // Same discipline as the analytics block: bounded range scans over
+    // [since, until] (ISO strings, inclusive), aggregation in code.
+    this.sweepSecretsStmt = this.db.prepare(
+      "SELECT folder, key, created_at, quarantined_at FROM secrets ORDER BY folder ASC, key ASC",
+    );
+    // Quarantine marker (user directive 2026-12-28): quarantine is a metadata
+    // flag, never a move — the key stays readable at its original path.
+    this.markSecretQuarantinedStmt = this.db.prepare(
+      "UPDATE secrets SET quarantined_at = ? WHERE folder = ? AND key = ?",
+    );
+    this.clearSecretQuarantinedStmt = this.db.prepare(
+      "UPDATE secrets SET quarantined_at = NULL WHERE folder = ? AND key = ?",
+    );
+    // Oldest surviving audit row — the coverage gate compares it with the
+    // window start (retention pruning keeps it at the 90 d boundary).
+    this.oldestAuditTimestampStmt = this.db.prepare(
+      "SELECT MIN(timestamp) AS ts FROM audit_logs",
+    );
+    this.countAuditRowsStmt = this.db.prepare(
+      "SELECT COUNT(*) AS n FROM audit_logs WHERE timestamp >= ? AND timestamp <= ?",
+    );
+    // Evidence rows for the strict usage definition. The sweep's OWN token rows
+    // are excluded so the sweep can never self-justify (token_name = ? is the
+    // sweep token's NAME; every other token's rows stay in evidence).
+    this.sweepAuditEvidenceStmt = this.db.prepare(
+      `SELECT timestamp, action, status, key_name, details
+       FROM audit_logs
+       WHERE timestamp >= ? AND timestamp <= ?
+         AND action IN ('get_secret', 'secret_edited', 'folder_renamed')
+         AND (token_name IS NULL OR token_name != ?)`,
     );
   }
 
@@ -412,6 +456,41 @@ export class Database {
   pruneAuditLogs(cutoffIso) {
     this.pruneAuditLogsStmt.run(cutoffIso);
   }
+  // ── Unused-secret sweep ───────────────────────────────────────────────────
+
+  /** Every secret with its creation time + quarantine marker — the sweep's enumeration. */
+  sweepSecrets() {
+    return this.sweepSecretsStmt.all();
+  }
+
+  /** Marks a secret quarantined at `quarantinedAt` (ISO). True if the row exists. */
+  markSecretQuarantined(folder, key, quarantinedAt) {
+    const result = this.markSecretQuarantinedStmt.run(quarantinedAt, folder, key);
+    return result.changes > 0;
+  }
+
+  /** Clears the quarantine marker (auto-restore). True if the row exists. */
+  clearSecretQuarantined(folder, key) {
+    const result = this.clearSecretQuarantinedStmt.run(folder, key);
+    return result.changes > 0;
+  }
+
+  /** Oldest surviving audit timestamp (ISO string) or null when empty. */
+  oldestAuditTimestamp() {
+    const row = this.oldestAuditTimestampStmt.get();
+    return row?.ts ?? null;
+  }
+
+  countAuditRows(since, until) {
+    const row = this.countAuditRowsStmt.get(since, until);
+    return Number(row?.n ?? 0);
+  }
+
+  /** Evidence rows for the strict usage definition, minus the sweep's own rows. */
+  sweepAuditEvidence(since, until, excludeTokenName) {
+    return this.sweepAuditEvidenceStmt.all(since, until, excludeTokenName);
+  }
+
   // ── Analytics ────────────────────────────────────────────────────────────
   // Every audit query below is ONE bounded range scan over [since, until]
   // (ISO strings, inclusive). Aggregation beyond GROUP BY happens in code.

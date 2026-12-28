@@ -118,6 +118,22 @@ Optional (defaults shown):
 - `SECRET_MANAGER_HOST` (`0.0.0.0`)
 - `SECRET_MANAGER_PORT` (`8000`)
 
+Unused-secret sweep (see RUNBOOK §8 for the full operational picture):
+
+- `SECRET_MANAGER_SWEEP_MODE` (`report`) — `report` | `quarantine` | `delete`
+- `SECRET_MANAGER_SWEEP_UNUSED_DAYS` (`90`) — usage window; a key with no
+  qualifying audit evidence inside it is unused
+- `SECRET_MANAGER_SWEEP_GRACE_DAYS` (`30`) — keys younger than this are never flagged
+- `SECRET_MANAGER_SWEEP_MAX_MOVES` / `SECRET_MANAGER_SWEEP_MAX_DELETES` (`10` each) —
+  per-run caps; excess is reported (`capped`), never acted on
+- `SECRET_MANAGER_SWEEP_MIN_QUARANTINE_DAYS` (`30`) — a marker must be at least
+  this old before its key is delete-eligible
+- `SECRET_MANAGER_SWEEP_PROTECTED_PREFIXES` (additive) — extra protected key-name
+  prefixes; `SECRET_MANAGER_SWEEP_PROTECTED_KEYS` — extra exact `Folder/KEY`
+  protections; `SECRET_MANAGER_SWEEP_PROTECTED_KEY_TOKENS` — extra
+  case/separator-insensitive key tokens; `SECRET_MANAGER_SWEEP_OPT_OUT_FOLDERS` —
+  extra folders the sweep never scans
+
 ## Run Locally
 
 Install deps:
@@ -315,6 +331,24 @@ curl -s -X POST http://localhost:8000/api/import \
 - `unread` ("Not read in window") is a hint, never a delete list. It lists secrets created before `since` with no read evidence in the window: an ok `get_secret` (rows logged before this version match by key name only), an ok `export_env` naming the folder (legacy rows without the folder list cover every folder), an ok `secret_edited` whose target is the secret (a value-only edit counts, a bulk overwrite does not), or an ok `folder_renamed` into its folder (this also marks the existing secrets of a non-empty target folder).
 - Audit details used above: `get_secret` rows carry `folder=<F>` (`folder=<F> Decrypt failure` on error) and `export_env` rows carry `folders=<F1>,<F2>`, sorted by code point.
 - A `(timestamp, action)` index on `audit_logs` is created at start-up. Each aggregate is one range scan bounded by the audit retention.
+
+**Maintenance** — internal only (the reverse proxy denies `/api/maintenance/`); intended caller is pipeline-runner.
+
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| `POST` | `/api/maintenance/unused-secrets-sweep` | **write** | The unused-secret sweep — see RUNBOOK §8. Body `{ "dry_run": true }` forces report-only; empty body runs the configured mode |
+
+The sweep computes per-key usage from `audit_logs` over a 90-day window and
+acts per a mode ladder: `report` (compute only) → `quarantine` (a metadata
+marker — the key is NOT moved and stays fully readable at its original path) →
+`delete` (only marker-aged keys with no usage since the marker, capped, behind
+a fresh snapshot). Usage evidence: `get_secret` of any status (failed reads
+count — a key something still asks for is never swept), ok `secret_edited`
+whose target is the key (anchored parse, exact key), ok `folder_renamed` into
+the folder. `export_env` is NOT per-key usage (it exports every folder on every
+deploy); deploy-consumed keys are covered by the protected-prefix layer. The
+sweep's own token rows are excluded from evidence. Quarantined keys that show
+usage are un-quarantined automatically in every non-dry-run mode.
 
 ## Security Notes
 

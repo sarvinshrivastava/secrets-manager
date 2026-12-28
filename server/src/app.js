@@ -10,6 +10,7 @@ import { createAuditRouter } from "./routes/audit.js";
 import { createExportsRouter } from "./routes/exports.js";
 import { createFoldersRouter } from "./routes/folders.js";
 import { createImportRouter } from "./routes/import.js";
+import { createMaintenanceRouter } from "./routes/maintenance.js";
 import { createSecretsRouter } from "./routes/secrets.js";
 import { createTokensRouter } from "./routes/tokens.js";
 
@@ -88,6 +89,25 @@ export function createApp(settings, db, crypto, rateLimiter) {
       retentionDays: settings.auditLogRetentionDays,
       cacheMs: settings.analyticsCacheMs,
       now: settings.now,
+    }),
+  );
+
+  // Maintenance (internal only): the weekly unused-secret sweep. Mounted like
+  // every /api router, BEFORE the terminal /api JSON-404 below. The public
+  // vhost denies /api/maintenance/ (F10); callers are pipeline-runner (shared
+  // docker network) and localhost. Never reads secret VALUES — names only.
+  app.use(
+    "/api/maintenance",
+    createMaintenanceRouter(db, authHandlers, {
+      sweep: {
+        ...settings.sweep,
+        backupDir: settings.backup?.dir ?? null,
+      },
+      dbPath: settings.dbPath,
+      now: settings.now,
+      // Test seam only (mirrors settings.now for the analytics clock): prod
+      // leaves it unset and the router uses the real ensureLocalSnapshot.
+      ensureLocalSnapshot: settings.sweepEnsureLocalSnapshot,
     }),
   );
 
