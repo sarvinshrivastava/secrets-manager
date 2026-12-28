@@ -509,3 +509,75 @@ to handle at cutover:
   `ssh -L 8000:127.0.0.1:8000 <host>`, then open `http://localhost:8000/`.
 
 See the DANGER block in §1 for the full rules.
+
+## 9. Unused-secret sweep
+
+`POST /api/maintenance/unused-secrets-sweep` (write token; nginx denies
+`/api/maintenance/` publicly). Weekly cron lives in pipeline-runner
+(`deploy/jobs/secret-manager/unused-secrets-sweep.json`, Mon 04:00 IST = Sun
+22:30 UTC) — see the pipeline-runner repo for the job/client JSON. Report
+visibility: pipeline-runner dashboard + run logs, a Kuma push monitor
+(`Root/KUMA_PUSH_SECRET_MANAGER_SWEEP`); failures page ntfy via the runner.
+
+**Mode ladder** (`SECRET_MANAGER_SWEEP_MODE` in `.env`, default `report`;
+changing it = edit `.env` + `docker compose up -d`):
+
+1. `report` — compute + return, touch nothing.
+2. `quarantine` — mark each actionable candidate with a `quarantined_at`
+   timestamp (per-run cap `SECRET_MANAGER_SWEEP_MAX_MOVES`, default 10).
+   **Quarantine is NON-BREAKING (user directive 2026-12-28): the key is NOT
+   moved.** It keeps its folder, name and value; GET / exports / scoped tokens
+   / analytics behave exactly as before. Restore = clearing the marker.
+3. `delete` — hard-delete only keys whose marker is ≥
+   `SECRET_MANAGER_SWEEP_MIN_QUARANTINE_DAYS` (30) old AND which show no usage
+   since the marker (and none in the 90-day window), capped
+   (`SECRET_MANAGER_SWEEP_MAX_DELETES`, 10), each delete + its audit row in ONE
+   transaction, only behind the pre-delete snapshot gate below.
+
+**Auto-restore:** a quarantined key that shows usage after its marker (or any
+usage inside the 90-day window) is un-quarantined automatically in every
+non-dry-run mode, reported as `un_quarantined`, and stays live. Usage = the
+same evidence the candidacy definition uses: `get_secret` of ANY status (failed
+reads count — defensive), ok `secret_edited` whose target is the key, ok
+`folder_renamed` into the folder. `export_env` rows carry folder-level
+attribution only (not derivable per key), so they count for nothing here;
+deploy-consumed keys are protected by prefixes instead.
+
+**Protections (never flag, never delete):** the `NOTION_CACHE_*` directive
+(aggregate count only, never named), protected key-name prefixes (default
+includes `SECRET_MANAGER_`, `PIPELINE_RUNNER_`, `REEL_DROP_`, `REEL_INSIGHTS_`,
+`KEYSTORE_`, …), exact keys (`Root/PUSH_URL_HOSTS`,
+`monitoring/DISCORD_WEBHOOK_URL`), the reel folder/key family
+(case/separator-insensitive: reel-drop / reel_drop / REEL_DROP_* /
+reel_insights — user directive 2026-12-28), the sweep's own materials, and
+`SECRET_MANAGER_SWEEP_GRACE_DAYS` (30) for young keys.
+**New service with deploy-only secret consumption ⇒ extend
+`SECRET_MANAGER_SWEEP_PROTECTED_PREFIXES`** (or `_KEY_TOKENS` /
+`_OPT_OUT_FOLDERS`) before its keys age into the window.
+
+**Coverage gate:** the sweep acts only once `audit_logs` spans the full 90-day
+window (`MIN(timestamp) <= now − 90d`); before that every run downgrades to
+report (`coverage_insufficient`). Live history starts 2026-10-04 ⇒ the first
+fully-eligible Monday is 2027-01-04. Until then no key is ever marked or
+deleted, whatever the mode says.
+
+**Pre-delete snapshot gate (delete mode):** if `backups/.inflight.tmp` exists
+the daily snapshot is mid-flight → delete nothing, `snapshot_busy`. Otherwise
+the sweep forces `ensureLocalSnapshot` for the current UTC-date slot (reuses a
+verified same-slot file, else backup → verify → rename); on any failure →
+`snapshot_fresh: false`, delete nothing. `snapshot_busy` is an expected,
+self-healing skip (both schedules target Sun 22:30 UTC; next Monday retries) —
+it is NOT an alert condition. NOTE (live-state check 2026-12-28): the local
+backup feature is currently NOT configured on this box (no
+`SECRET_MANAGER_BACKUP_DIR`), so delete mode refuses with
+`backups_disabled` and stays unusable until backups are set up — fail-safe.
+
+**Restore after a delete:** snapshot copies live in `backups/`
+(`secrets-YYYYMMDD.db`, 14-day retention) plus the off-site GitHub release; the
+single key comes back via the §4 restore drill, or wholesale via
+`POST /api/import` from an exported `.env`. Quarantine "deletes" need nothing
+but time (delete mode never touches young markers).
+
+**Kill switch:** disable the runner job (`POST /v1/jobs/{id}/disable`), set the
+mode back to `report`, or revoke the `sweep` token — any one of them stops all
+mutations.

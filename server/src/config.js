@@ -271,6 +271,113 @@ export function parseBackupSettings(env = {}) {
   return result;
 }
 
+// ── Unused-secret sweep settings (routes/maintenance.js) ──────────────────
+// Tolerant like the backup settings: a typo in a sweep key must never stop the
+// vault from booting (every CI depends on it). Invalid values silently take the
+// safe default — `report` mode, no deletions, no movements.
+export const SWEEP_DEFAULTS = {
+  mode: "report",
+  unusedDays: 90,
+  graceDays: 30,
+  // Protected key-NAME prefixes, matched in any folder (folder names never
+  // match a prefix). Extend for every new deploy-only consumer (RUNBOOK §6).
+  protectedPrefixes: [
+    "SECRET_MANAGER_",
+    "PIPELINE_RUNNER_",
+    "VPS_",
+    "KUMA_PUSH_",
+    "PUSH_URL_",
+    "MONITORING_",
+    "KEY_DISTRIBUTOR_",
+    "UMAMI_",
+    "GOOGLE_",
+    "WEBUI_",
+    "BRIDGE_",
+    "GWORKSPACE_",
+    "PAGES_",
+    "OPENROUTER_",
+    "REEL_DROP_",
+    "REEL_INSIGHTS_",
+    "NIDRA_CONTENT_OS_",
+    "KEYSTORE_",
+    "NOTION_CACHE_",
+  ],
+  // Exact `Folder/KEY` protections for names that match no prefix.
+  protectedKeys: ["Root/PUSH_URL_HOSTS", "monitoring/DISCORD_WEBHOOK_URL"],
+  // Folders the sweep never scans. USER DIRECTIVE 2026-12-28: everything reel
+  // — matching is case-insensitive and separator-insensitive (reel-drop /
+  // reel_drop / Reel Drop all normalize to "reeldrop"), so these two tokens
+  // cover every folder-name variant of reel-drop and reel-insights.
+  optOutFolders: ["reel-drop", "reel-insights"],
+  // Case/separator-insensitive key-NAME token prefixes (normalized the same
+  // way as folder opt-outs): a key whose normalized name starts with one of
+  // these is protected in any folder — covers REEL_DROP_ / reel_drop_ /
+  // ReelDrop… variants of the user directive.
+  protectedKeyTokens: ["reeldrop", "reelinsights"],
+  maxMoves: 10,
+  maxDeletes: 10,
+  minQuarantineDays: 30,
+  // The sweep's own token name: its audit rows never count as usage, so the
+  // sweep can never self-justify a deletion.
+  selfTokenName: "sweep",
+  // Directive-exempt prefixes (user directive 2026-12-28): never flagged, never
+  // named in sweep output — reported only as an aggregate count.
+  directivePrefixes: ["NOTION_CACHE_"],
+};
+
+const SWEEP_MODES = ["report", "quarantine", "delete"];
+
+function csvList(raw) {
+  return String(raw ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+// Tolerant int: null when set but not an integer in [min, max].
+function sweepIntOrNull(rawValue, max, min = 1) {
+  if (rawValue === undefined || rawValue === "") return null;
+  if (!/^\d+$/.test(String(rawValue).trim())) return null;
+  const parsed = Number.parseInt(rawValue, 10);
+  return parsed >= min && parsed <= max ? parsed : null;
+}
+
+export function parseSweepSettings(env = {}) {
+  const raw = env.SECRET_MANAGER_SWEEP_MODE;
+  const d = SWEEP_DEFAULTS;
+  const settings = {
+    mode: SWEEP_MODES.includes(raw) ? raw : d.mode,
+    unusedDays: sweepIntOrNull(env.SECRET_MANAGER_SWEEP_UNUSED_DAYS, 365) ?? d.unusedDays,
+    graceDays: sweepIntOrNull(env.SECRET_MANAGER_SWEEP_GRACE_DAYS, 365, 0) ?? d.graceDays,
+    maxMoves: sweepIntOrNull(env.SECRET_MANAGER_SWEEP_MAX_MOVES, 1000) ?? d.maxMoves,
+    maxDeletes: sweepIntOrNull(env.SECRET_MANAGER_SWEEP_MAX_DELETES, 1000) ?? d.maxDeletes,
+    minQuarantineDays:
+      sweepIntOrNull(env.SECRET_MANAGER_SWEEP_MIN_QUARANTINE_DAYS, 365, 0) ??
+      d.minQuarantineDays,
+    // env EXTENDS the defaults (a new deploy-only consumer adds its prefix; it
+    // never has to restate the built-in list).
+    protectedPrefixes: [
+      ...d.protectedPrefixes,
+      ...csvList(env.SECRET_MANAGER_SWEEP_PROTECTED_PREFIXES),
+    ],
+    protectedKeys: [
+      ...d.protectedKeys,
+      ...csvList(env.SECRET_MANAGER_SWEEP_PROTECTED_KEYS),
+    ],
+    optOutFolders: [
+      ...d.optOutFolders,
+      ...csvList(env.SECRET_MANAGER_SWEEP_OPT_OUT_FOLDERS),
+    ],
+    protectedKeyTokens: [
+      ...d.protectedKeyTokens,
+      ...csvList(env.SECRET_MANAGER_SWEEP_PROTECTED_KEY_TOKENS),
+    ],
+    selfTokenName: d.selfTokenName,
+    directivePrefixes: d.directivePrefixes,
+  };
+  return settings;
+}
+
 export function loadSettings(env = process.env) {
   const mergedEnv = { ...loadDotEnvVars(), ...env };
   const masterKey = mergedEnv.SECRET_MANAGER_MASTER_KEY;
@@ -310,5 +417,6 @@ export function loadSettings(env = process.env) {
     host: mergedEnv.SECRET_MANAGER_HOST || "0.0.0.0",
     port: parsePositiveInt("SECRET_MANAGER_PORT", mergedEnv.SECRET_MANAGER_PORT, 8000),
     backup: parseBackupSettings(mergedEnv),
+    sweep: parseSweepSettings(mergedEnv),
   };
 }
