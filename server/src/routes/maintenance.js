@@ -418,8 +418,12 @@ export function createMaintenanceRouter(
 
     // ── Coverage gate + effective mode (quarantine/delete marking only) ────
     const oldestIso = db.oldestAuditTimestamp();
-    const coverageOk =
-      typeof oldestIso === "string" && oldestIso <= windowStartIso;
+    // Normalize BOTH sides through parseTimestampMs: legacy migrated rows may
+    // hold "YYYY-MM-DD HH:MM:SS", whose ' ' sorts below the 'T' of the window
+    // start and would flip a raw string comparison hours early on the boundary
+    // date (rev-1 m1).
+    const oldestMs = parseTimestampMs(oldestIso);
+    const coverageOk = Number.isFinite(oldestMs) && oldestMs <= windowStartMs;
     response.coverage = {
       sufficient: coverageOk,
       oldest_audit: oldestIso ?? null,
@@ -434,34 +438,35 @@ export function createMaintenanceRouter(
     response.mode_used = mode;
 
     // ── Quarantine stage: mark candidates (capped) ──────────────────────────
-    if (mode === "quarantine" && !dryRun) {
-      const acting = candidates.slice(0, sweepCfg.maxMoves);
-      const markedNow = new Date(nowMs).toISOString();
-      for (const secret of acting) {
-        const markTx = db.db.transaction(() => {
-          if (!db.markSecretQuarantined(secret.folder, secret.key, markedNow)) {
-            throw new Error("sweep_quarantine_failed");
-          }
-          writeAudit(req, {
-            action: "sweep_quarantined",
-            status: "ok",
-            tokenName: req.auth.name,
-            keyName: secret.key,
-            details: `folder=${secret.folder} quarantined_at=${markedNow}`,
+    if (mode === "quarantine") {
+      // Cap projection is mode-independent: a dry-run reports it too (rev-1 m3).
+      if (candidates.length > sweepCfg.maxMoves) response.capped = true;
+      if (!dryRun) {
+        const acting = candidates.slice(0, sweepCfg.maxMoves);
+        const markedNow = new Date(nowMs).toISOString();
+        for (const secret of acting) {
+          const markTx = db.db.transaction(() => {
+            if (!db.markSecretQuarantined(secret.folder, secret.key, markedNow)) {
+              throw new Error("sweep_quarantine_failed");
+            }
+            writeAudit(req, {
+              action: "sweep_quarantined",
+              status: "ok",
+              tokenName: req.auth.name,
+              keyName: secret.key,
+              details: `folder=${secret.folder} quarantined_at=${markedNow}`,
+            });
           });
-        });
-        markTx();
-      }
-      response.quarantined = {
-        total: acting.length,
-        items: listItems(acting, (s) => ({
-          folder: s.folder,
-          key: s.key,
-          quarantined_at: markedNow,
-        })),
-      };
-      if (candidates.length > acting.length) {
-        response.capped = true;
+          markTx();
+        }
+        response.quarantined = {
+          total: acting.length,
+          items: listItems(acting, (s) => ({
+            folder: s.folder,
+            key: s.key,
+            quarantined_at: markedNow,
+          })),
+        };
         response.skipped += candidates.length - acting.length;
       }
     }
@@ -481,17 +486,20 @@ export function createMaintenanceRouter(
           quarantined_at: s.quarantined_at,
         })),
       };
-      if (deletable.length > 0 && !dryRun) {
-        const acted = await runDeleteStage(req, deletable, nowMs, response);
-        response.deleted = {
-          total: acted.length,
-          items: listItems(acted, (s) => ({ folder: s.folder, key: s.key })),
-        };
-        // Everything deletable but not acted on was skipped (gate refusal or cap).
-        response.skipped += deletable.length - acted.length;
+      if (deletable.length > 0) {
+        // Cap projection is mode-independent: a dry-run reports it too (rev-1 m3).
         if (deletable.length > sweepCfg.maxDeletes) response.capped = true;
-      } else if (deletable.length > 0 && dryRun) {
-        response.snapshot_reason = "dry_run";
+        if (!dryRun) {
+          const acted = await runDeleteStage(req, deletable, nowMs, response);
+          response.deleted = {
+            total: acted.length,
+            items: listItems(acted, (s) => ({ folder: s.folder, key: s.key })),
+          };
+          // Everything deletable but not acted on was skipped (gate refusal or cap).
+          response.skipped += deletable.length - acted.length;
+        } else {
+          response.snapshot_reason = "dry_run";
+        }
       }
     }
 
@@ -553,6 +561,9 @@ export function createMaintenanceRouter(
           status: "ok",
           tokenName: req.auth.name,
           keyName: secret.key,
+          // Folder in the details so post-delete forensics can reconstruct the
+          // full address from the audit row alone (rev-1 m2).
+          details: `folder=${secret.folder}`,
         });
       });
       deleteTx();
