@@ -356,6 +356,10 @@ export function createMaintenanceRouter(
 
     const response = {
       mode_used: "report",
+      // The configured mode, reported alongside mode_used so a coverage-gated
+      // downgrade is visible in the run log (mode_used shows the EFFECTIVE
+      // mode; this shows what the operator asked for).
+      mode_configured: sweepCfg.mode,
       dry_run: dryRun,
       window: { start: windowStartIso, end: untilIso, days: sweepCfg.unusedDays },
       coverage: { sufficient: null, oldest_audit: null, audit_rows: rowCount },
@@ -509,7 +513,7 @@ export function createMaintenanceRouter(
       status: "ok",
       tokenName: req.auth.name,
       details:
-        `mode=${response.mode_used} dry_run=${dryRun} coverage=${coverageOk ? "ok" : "insufficient"} ` +
+        `mode=${response.mode_used} configured=${sweepCfg.mode} dry_run=${dryRun} coverage=${coverageOk ? "ok" : "insufficient"} ` +
         `candidates=${response.candidates.total} quarantined=${response.quarantined.total} ` +
         `unquarantined=${response.un_quarantined.total} deleted=${response.deleted.total} ` +
         `capped=${response.capped} duration_ms=${response.duration_ms}`,

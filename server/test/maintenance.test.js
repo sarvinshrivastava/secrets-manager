@@ -172,6 +172,7 @@ describe("report mode", () => {
     const r = await post(admin);
     expect(r.status).toBe(200);
     expect(r.body.mode_used).toBe("report");
+    expect(r.body.mode_configured).toBe("report");
     expect(r.body.candidates.total).toBe(1);
     expect(candidatePairs(r)).toEqual(["A/UNUSED_ONE"]);
     expect(r.body.scanned).toBe(2);
@@ -371,6 +372,7 @@ describe("coverage gate", () => {
     build({ mode: "quarantine" });
     seedSecret("A", "STALE");
     const r = await post(admin);
+    expect(r.body.mode_configured).toBe("quarantine"); // directive 2: mode switched
     expect(r.body.mode_used).toBe("report");
     expect(r.body.downgrade_reason).toBe("coverage_insufficient");
     expect(r.body.coverage.sufficient).toBe(false);
